@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Water } from './Water';
 import { analyze, Analysis, Candidate, TICKETS, Ticket } from './triage';
 
@@ -96,6 +96,7 @@ function Result({ analysis }: { analysis: Analysis }) {
             </div>
         );
     }
+    const fields = analysis.issues.length;
     return (
         <div className="tt-result-body">
             <div className="tt-badges">
@@ -103,7 +104,16 @@ function Result({ analysis }: { analysis: Analysis }) {
             </div>
             <h4 className="tt-cat">Schema validation failed</h4>
             <p className="tt-route">→ Safety route · general queue</p>
-            <p className="tt-body">{analysis.message}</p>
+            <p className="tt-body">
+                The classifier answered with {fields} {fields === 1 ? 'field that breaks' : 'fields that break'} the output schema, so the router refuses it instead of guessing.
+            </p>
+            <ul className="tt-issues">
+                {analysis.issues.map((issue) => (
+                    <li key={issue.path + ':' + issue.message}>
+                        <code>{issue.path}</code>{issue.message}
+                    </li>
+                ))}
+            </ul>
             <pre className="tt-code">{analysis.raw}</pre>
             <Steps valid={false} routed={false} />
         </div>
@@ -130,6 +140,16 @@ export function TriageDemo() {
     useEffect(() => {
         return () => {
             if (timer.current) window.clearTimeout(timer.current);
+        };
+    }, []);
+
+    const stats = useMemo(() => {
+        const results = TICKETS.map((ticket) => analyze(ticket.body));
+        return {
+            total: TICKETS.length,
+            routed: results.filter((result) => result.kind === 'routed').length,
+            review: results.filter((result) => result.kind === 'ambiguous' || result.kind === 'fallback').length,
+            invalid: results.filter((result) => result.kind === 'invalid').length,
         };
     }, []);
 
@@ -226,8 +246,10 @@ export function TriageDemo() {
                 </div>
 
                 <footer className="tt-tide">
-                    <span>Synthetic demo · rule router v0.3</span>
-                    <span>4 in queue · 1 in review · 0 errors</span>
+                    <span>Synthetic demo · rule router v0.2</span>
+                    <span>
+                        {stats.total} cases · {stats.routed} routed · {stats.review} for review · {stats.invalid} failed validation
+                    </span>
                 </footer>
             </div>
         </div>

@@ -410,6 +410,29 @@ body { background: var(--ds-page); }
     overflow-x: auto;
 }
 
+.tt-issues {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12.5px;
+}
+.tt-issues li {
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--tt-danger) 28%, transparent);
+    background: var(--tt-danger-soft);
+    overflow-wrap: anywhere;
+}
+.tt-issues code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    color: var(--tt-danger);
+    margin-right: 6px;
+}
+
 .tt-steps {
     display: flex;
     flex-wrap: wrap;

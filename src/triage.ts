@@ -1,15 +1,28 @@
+import { validate } from './schema';
+import type { Schema, ValidationIssue } from './schema';
+
 export type CategoryId = 'billing' | 'access' | 'delivery' | 'cancel' | 'bug' | 'howto';
 
 export type Category = { id: CategoryId; label: string; team: string; queue: string };
 
+/**
+ * Region tag appended to a queue name. Empty keeps the demo country-neutral;
+ * set it to 'BR' and the queues read 'Payments · BR', 'Logistics · BR', 'Retention · BR'.
+ */
+export const QUEUE_REGION = '';
+
+const queueName = (base: string): string => (QUEUE_REGION ? base + ' · ' + QUEUE_REGION : base);
+
 export const CATEGORIES: Category[] = [
-    { id: 'billing', label: 'Billing & payments', team: 'Payments', queue: 'Payments · BR' },
+    { id: 'billing', label: 'Billing & payments', team: 'Payments', queue: queueName('Payments') },
     { id: 'access', label: 'Account access', team: 'Accounts', queue: 'Accounts · tier 1' },
-    { id: 'delivery', label: 'Delivery & logistics', team: 'Logistics', queue: 'Logistics · BR' },
-    { id: 'cancel', label: 'Cancellation & refund', team: 'Retention', queue: 'Retention · BR' },
+    { id: 'delivery', label: 'Delivery & logistics', team: 'Logistics', queue: queueName('Logistics') },
+    { id: 'cancel', label: 'Cancellation & refund', team: 'Retention', queue: queueName('Retention') },
     { id: 'bug', label: 'Product bug', team: 'Engineering', queue: 'Engineering · on call' },
     { id: 'howto', label: 'How-to & product questions', team: 'Support L1', queue: 'Support · L1' },
 ];
+
+export const CATEGORY_IDS: CategoryId[] = CATEGORIES.map((category) => category.id);
 
 const SIGNALS: Record<CategoryId, string[]> = {
     billing: ['charged', 'charge', 'invoice', 'receipt', 'card', 'pix', 'boleto', 'payment', 'paid', 'billing', 'order'],
@@ -27,47 +40,90 @@ const ROUTE_CONFIDENCE = 0.55;
 const ROUTE_MARGIN = 0.15;
 const FLOOR = 0.28;
 
-export type Candidate = { id: CategoryId; label: string; team: string; queue: string; confidence: number; matches: string[] };
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+const TYPOGRAPHIC_APOSTROPHE = /[\u2018\u2019\u201B\u02BC\uFF07]/g;
+const TYPOGRAPHIC_QUOTE = /[\u201C\u201D\u201F\uFF02]/g;
+const TYPOGRAPHIC_DASH = /[\u2010-\u2015\u2212]/g;
+const WIDE_SPACE = /[\u00A0\u2007\u2009\u202F]/g;
 
-export type Analysis =
-    | { kind: 'routed'; top: Candidate; second?: Candidate; margin: number; priority: string }
-    | { kind: 'ambiguous'; top: Candidate; second: Candidate; margin: number; question: string; priority: string }
-    | { kind: 'fallback'; priority: string }
-    | { kind: 'invalid'; message: string; raw: string };
+/**
+ * Turns what a phone keyboard actually sends into the text the rules expect:
+ * curly apostrophes and quotes become straight ones, dashes become hyphens,
+ * non-breaking and zero-width characters go away, whitespace collapses and the
+ * result is lowercased.
+ */
+export function normalize(text: string): string {
+    return text
+        .normalize('NFC')
+        .replace(ZERO_WIDTH, '')
+        .replace(TYPOGRAPHIC_APOSTROPHE, "'")
+        .replace(TYPOGRAPHIC_QUOTE, '"')
+        .replace(TYPOGRAPHIC_DASH, '-')
+        .replace(WIDE_SPACE, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
 
 function escapeRegExp(value: string): string {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/**
+ * Whole-term match: the term has to sit between non-alphanumeric characters, so
+ * "down" does not fire inside "download" and "500" does not fire inside "1500".
+ */
 function findMatches(text: string, terms: string[]): string[] {
     const found: string[] = [];
     for (const term of terms) {
-        const pattern = new RegExp('(^|[^\\p{L}])' + escapeRegExp(term) + '($|[^\\p{L}])', 'iu');
+        const needle = normalize(term);
+        if (!needle) continue;
+        const pattern = new RegExp('(^|[^\\p{L}\\p{N}])' + escapeRegExp(needle) + '($|[^\\p{L}\\p{N}])', 'iu');
         if (pattern.test(text)) found.push(term);
     }
     return found;
 }
 
 function priorityFor(text: string, category?: CategoryId): string {
-    const lower = text.toLowerCase();
-    if (URGENT.some((word) => lower.includes(word))) return 'P1';
+    if (findMatches(text, URGENT).length > 0) return 'P1';
     if (category === 'bug' || category === 'billing' || category === 'access') return 'P2';
     return 'P3';
 }
 
-export function analyze(text: string): Analysis {
-    const clean = text.trim();
-    if (clean.length < 12) {
-        return {
-            kind: 'invalid',
-            message: 'category: expected a string, received null. The classifier returned no category for a ticket with no text.',
-            raw: '{\n  "category": null,\n  "team": null,\n  "confidence": 0,\n  "reason": ""\n}',
-        };
-    }
+export type Candidate = { id: CategoryId; label: string; team: string; queue: string; confidence: number; matches: string[] };
 
-    const scored = CATEGORIES.map((category) => {
-        const matches = findMatches(clean, SIGNALS[category.id]);
-        const score = matches.reduce((total, term) => total + (term.includes(' ') ? 1.5 : 1), 0);
+/** The shape the classifier is supposed to answer with. `category: null` means "no signal". */
+export type ClassifierPayload = {
+    category: CategoryId | null;
+    team: string | null;
+    confidence: number;
+    reason: string;
+};
+
+export const CLASSIFIER_OUTPUT_SCHEMA: Schema = {
+    type: 'object',
+    required: ['category', 'team', 'confidence', 'reason'],
+    additionalProperties: false,
+    properties: {
+        category: { type: ['string', 'null'], enum: [...CATEGORY_IDS, null] },
+        team: { type: ['string', 'null'], minLength: 1 },
+        confidence: { type: 'number', minimum: 0, maximum: 1 },
+        reason: { type: 'string', minLength: 1 },
+    },
+};
+
+export function validateClassifierOutput(payload: unknown): ValidationIssue[] {
+    return validate(payload, CLASSIFIER_OUTPUT_SCHEMA);
+}
+
+type Scored = { category: Category; matches: string[]; score: number };
+
+type ScoredText = { candidates: Candidate[]; total: number };
+
+function scoreText(text: string): ScoredText {
+    const scored: Scored[] = CATEGORIES.map((category) => {
+        const matches = findMatches(text, SIGNALS[category.id]);
+        const score = matches.reduce((sum, term) => sum + (term.includes(' ') ? 1.5 : 1), 0);
         return { category, matches, score };
     });
 
@@ -85,26 +141,92 @@ export function analyze(text: string): Analysis {
         }))
         .sort((a, b) => b.confidence - a.confidence);
 
-    if (total === 0) return { kind: 'fallback', priority: 'P3' };
+    return { candidates, total };
+}
+
+type Classification = { payload: unknown; candidates: Candidate[]; total: number };
+
+function round3(value: number): number {
+    return Math.round(value * 1000) / 1000;
+}
+
+function classifyText(text: string): Classification {
+    if (!text) {
+        // Nothing to classify. The stub stands in for a model that answers a ticket
+        // with no text with a broken payload: a category outside the enum, an empty
+        // team, a confidence above 1 and an empty reason. Validation is what catches it.
+        return {
+            payload: { category: 'refunds', team: '', confidence: 1.4, reason: '' },
+            candidates: [],
+            total: 0,
+        };
+    }
+
+    const { candidates, total } = scoreText(text);
+    if (total === 0) {
+        return {
+            payload: { category: null, team: null, confidence: 0, reason: 'no signal term matched any category' },
+            candidates,
+            total,
+        };
+    }
 
     const top = candidates[0];
-    const second = candidates[1];
-    const margin = top.confidence - second.confidence;
+    return {
+        payload: {
+            category: top.id,
+            team: top.team,
+            confidence: round3(top.confidence),
+            reason: 'matched ' + top.matches.length + (top.matches.length === 1 ? ' signal: ' : ' signals: ') + top.matches.join(', '),
+        },
+        candidates,
+        total,
+    };
+}
+
+/** The raw payload for a ticket, unvalidated: what the classifier hands to the pipeline. */
+export function classify(text: string): unknown {
+    return classifyText(normalize(text)).payload;
+}
+
+export type Analysis =
+    | { kind: 'routed'; top: Candidate; second?: Candidate; margin: number; priority: string }
+    | { kind: 'ambiguous'; top: Candidate; second: Candidate; margin: number; question: string; priority: string }
+    | { kind: 'fallback'; priority: string }
+    | { kind: 'invalid'; issues: ValidationIssue[]; raw: string };
+
+export function analyze(text: string): Analysis {
+    const clean = normalize(text);
+    const { payload, candidates, total } = classifyText(clean);
+
+    const issues = validateClassifierOutput(payload);
+    if (issues.length > 0) {
+        return { kind: 'invalid', issues, raw: JSON.stringify(payload, null, 2) };
+    }
+
+    if (total === 0) return { kind: 'fallback', priority: priorityFor(clean) };
+
+    const top = candidates[0];
+    const runnerUp = candidates[1];
+    const margin = top.confidence - runnerUp.confidence;
     const priority = priorityFor(clean, top.id);
 
     if (top.confidence >= ROUTE_CONFIDENCE && margin >= ROUTE_MARGIN) {
-        return { kind: 'routed', top, second, margin, priority };
+        // A runner-up with no signal of its own is not worth showing next to the winner.
+        return { kind: 'routed', top, second: runnerUp.matches.length > 0 ? runnerUp : undefined, margin, priority };
     }
+
     if (top.confidence >= FLOOR) {
         return {
             kind: 'ambiguous',
             top,
-            second,
+            second: runnerUp,
             margin,
             priority,
-            question: 'Is this about ' + second.label.toLowerCase() + ' or ' + top.label.toLowerCase() + '?',
+            question: 'Is this about ' + runnerUp.label.toLowerCase() + ' or ' + top.label.toLowerCase() + '?',
         };
     }
+
     return { kind: 'fallback', priority };
 }
 
