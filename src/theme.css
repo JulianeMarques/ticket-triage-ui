@@ -1,0 +1,17 @@
+/* Standalone page theme: the values the demo reads from the design system. */
+:root {
+    --ds-page: #eef7f5;
+    --ds-font-text: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --ds-font-display: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+.tt-page {
+    min-height: 100vh;
+    display: flex;
+}
+
+.tt-page > .tt-app {
+    flex: 1;
+    min-height: 100vh;
+    border-radius: 0;
+}
