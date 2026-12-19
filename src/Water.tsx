@@ -33,6 +33,15 @@ export function Water({ mode }: Props) {
         let lastH = 0;
         let plankton: { x: number; y: number; r: number; phase: number }[] = [];
 
+        // The surface runs a discrete wave equation. WAVE_SPEED is the c^2 term:
+        // 0.5 is the fastest stable step, where the ripple moves one grid cell per
+        // frame. Lowering it slows how fast the ring spreads, without delaying
+        // where it starts: a drop still displaces the water on the same frame.
+        // WAVE_DAMPING is rebalanced with it so a ripple fades over a similar
+        // distance instead of stopping short.
+        const WAVE_SPEED = 0.125;
+        const WAVE_DAMPING = 0.988;
+
         const off = document.createElement('canvas');
         const offCtx = off.getContext('2d');
         const causticLight = document.createElement('canvas');
@@ -136,8 +145,8 @@ export function Water({ mode }: Props) {
                 const row = y * cols;
                 for (let x = 1; x < cols - 1; x++) {
                     const i = row + x;
-                    const value = (curr[i - 1] + curr[i + 1] + curr[i - cols] + curr[i + cols]) * 0.5 - prev[i];
-                    next[i] = value * 0.982;
+                    const laplacian = curr[i - 1] + curr[i + 1] + curr[i - cols] + curr[i + cols] - 4 * curr[i];
+                    next[i] = (2 * curr[i] - prev[i] + laplacian * WAVE_SPEED) * WAVE_DAMPING;
                 }
             }
             for (let x = 0; x < cols; x++) {
